@@ -3,6 +3,17 @@ use std::path::{Path, PathBuf};
 
 use crate::format::gam::GamFile;
 
+/// Finds the GAM file in a save slot, case-insensitively (BG2-style
+/// installs use `baldur.gam`, but BG1:EE on Linux uses `BALDUR.gam`, and
+/// some setups may vary case otherwise).
+pub fn find_gam_file(save_slot: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(save_slot).ok()?;
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("baldur.gam")))
+}
+
 /// Lists save-slot folders under `root` (each containing a `baldur.gam`),
 /// newest first by the GAM file's modified time.
 pub fn list_save_folders(root: &Path) -> Vec<PathBuf> {
@@ -14,7 +25,7 @@ pub fn list_save_folders(root: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .filter_map(|p| {
-            let gam = p.join("baldur.gam");
+            let gam = find_gam_file(&p)?;
             let modified = fs::metadata(&gam).ok()?.modified().ok()?;
             Some((p, modified))
         })
@@ -99,7 +110,8 @@ fn find_case_insensitive(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 pub fn load(save_folder: &Path) -> Result<GamFile, String> {
-    let gam_path = save_folder.join("baldur.gam");
+    let gam_path = find_gam_file(save_folder)
+        .unwrap_or_else(|| save_folder.join("baldur.gam"));
     let buf = fs::read(&gam_path).map_err(|e| format!("failed to read {}: {e}", gam_path.display()))?;
     GamFile::parse(&buf)
 }
@@ -108,8 +120,9 @@ pub fn load(save_folder: &Path) -> Result<GamFile, String> {
 /// copying the existing `baldur.gam` to `baldur.gam.bak` (not overwriting
 /// an existing backup, to avoid clobbering the pre-session original).
 pub fn save_with_backup(gam: &GamFile, save_folder: &Path) -> Result<(), String> {
-    let gam_path = save_folder.join("baldur.gam");
-    let backup_path = make_backup_path(save_folder);
+    let gam_path = find_gam_file(save_folder)
+        .unwrap_or_else(|| save_folder.join("baldur.gam"));
+    let backup_path = make_backup_path(&gam_path);
     fs::copy(&gam_path, &backup_path).map_err(|e| format!("backup failed: {e}"))?;
 
     let bytes = gam.serialize();
@@ -117,14 +130,14 @@ pub fn save_with_backup(gam: &GamFile, save_folder: &Path) -> Result<(), String>
     Ok(())
 }
 
-fn make_backup_path(save_folder: &Path) -> PathBuf {
-    let candidate = save_folder.join("baldur.gam.bak");
+fn make_backup_path(gam_path: &Path) -> PathBuf {
+    let candidate = gam_path.with_extension("gam.bak");
     if !candidate.exists() {
         return candidate;
     }
     let mut n = 2u32;
     loop {
-        let c = save_folder.join(format!("baldur.gam.bak{n}"));
+        let c = gam_path.with_extension(format!("gam.bak{n}"));
         if !c.exists() {
             return c;
         }
